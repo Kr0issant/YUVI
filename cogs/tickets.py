@@ -25,6 +25,12 @@ class TicketsCog(commands.Cog, name="Tickets"):
         self.bot.add_view(TicketControlView())
 
     ticket_group = app_commands.Group(name="ticket", description="Ticket management commands")
+    cleanup_group = app_commands.Group(
+        name="cleanup",
+        description="Cleanup commands (Admin only)",
+        guild_only=True,
+        default_permissions=discord.Permissions(administrator=True),
+    )
 
     @app_commands.command(name="setup-tickets", description="Post the official Reinforce Club Ticket Panel")
     @app_commands.describe(channel="Channel to post the ticket panel into (defaults to current channel)")
@@ -282,6 +288,72 @@ class TicketsCog(commands.Cog, name="Tickets"):
             )
 
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @cleanup_group.command(
+        name="threads",
+        description="Delete Discord threads for all closed/resolved tickets (Admin only)",
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    async def cleanup_threads(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        closed_tickets = await TicketManager.list_closed_tickets(limit=200)
+        targets = []
+        seen_thread_ids = set()
+        for t in closed_tickets:
+            tid = t.thread_id or (t.discord_meta.thread_id if t.discord_meta else None)
+            tid_str = str(tid).strip() if tid else ""
+            if not tid_str.isdigit() or tid_str in seen_thread_ids:
+                continue
+            seen_thread_ids.add(tid_str)
+            targets.append((t.id, tid_str))
+
+        if not targets:
+            await interaction.followup.send(
+                "🟢 No closed or resolved tickets with linked Discord threads were found.",
+                ephemeral=True,
+            )
+            return
+
+        deleted = 0
+        already_gone = 0
+        failed = 0
+
+        for ticket_id, tid_str in targets:
+            tid_int = int(tid_str)
+            thread = (
+                (interaction.guild.get_thread(tid_int) if interaction.guild else None)
+                or self.bot.get_channel(tid_int)
+            )
+            if thread is None:
+                try:
+                    thread = await self.bot.fetch_channel(tid_int)
+                except discord.NotFound:
+                    already_gone += 1
+                    continue
+                except Exception:
+                    failed += 1
+                    continue
+
+            if not hasattr(thread, "delete"):
+                failed += 1
+                continue
+
+            try:
+                await thread.delete(
+                    reason=f"Closed ticket thread cleanup ({ticket_id}) by {interaction.user}"
+                )
+                deleted += 1
+            except discord.NotFound:
+                already_gone += 1
+            except Exception:
+                failed += 1
+
+        await interaction.followup.send(
+            f"🧹 Closed ticket thread cleanup complete ({len(targets)} checked): "
+            f"**{deleted}** deleted, **{already_gone}** already gone, **{failed}** failed.",
+            ephemeral=True,
+        )
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):

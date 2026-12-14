@@ -293,6 +293,25 @@ class TicketManager:
         return await asyncio.to_thread(_sync_list)
 
     @classmethod
+    async def list_closed_tickets(cls, limit: int = 200) -> List[Ticket]:
+        """List closed or resolved tickets."""
+        def _sync_list_closed():
+            try:
+                db = cls._get_db()
+                query = db.collection(TICKETS_COLLECTION).where(
+                    "status",
+                    "in",
+                    [TicketStatus.CLOSED.value, TicketStatus.RESOLVED.value],
+                ).limit(limit)
+                docs = list(query.stream())
+                return [Ticket.from_dict(d.id, d.to_dict()) for d in docs]
+            except Exception as e:
+                print(f"[TicketManager] Error listing closed tickets: {e}")
+                return []
+
+        return await asyncio.to_thread(_sync_list_closed)
+
+    @classmethod
     async def list_user_tickets(cls, discord_user_id: str, limit: int = 20) -> List[Ticket]:
         """List all tickets created by a specific Discord user."""
         def _sync_list_user():
