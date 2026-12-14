@@ -54,7 +54,10 @@ class YuviBot(commands.Bot):
         if GUILD_ID:
             self.tree.copy_global_to(guild=GUILD_ID)
             synced = await self.tree.sync(guild=GUILD_ID)
-            print(f"Synced {len(synced)} slash commands to guild {GUILD_ID.id}.")
+            # Remove any stale global commands (e.g. deleted db-push/db-fetch) so Discord doesn't keep showing them.
+            self.tree.clear_commands(guild=None)
+            await self.tree.sync()
+            print(f"Synced {len(synced)} slash commands to guild {GUILD_ID.id} (cleared stale global commands).")
         else:
             synced = await self.tree.sync()
             print(f"Synced {len(synced)} slash commands globally.")
