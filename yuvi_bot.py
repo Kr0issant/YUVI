@@ -39,6 +39,7 @@ class YuviBot(commands.Bot):
             "cogs.auth",
             "cogs.ideas",
             "cogs.deploy",
+            "cogs.leaderboard",
         ]
         for ext in initial_extensions:
             try:
