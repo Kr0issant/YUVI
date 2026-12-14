@@ -824,5 +824,55 @@ class TicketContractTests(unittest.TestCase):
         self.assertFalse(allowed_mentions.roles)
 
 
+class AdminTicketNotificationTests(unittest.TestCase):
+    def test_notify_admin_requires_secret_and_sends_embed(self):
+        client = TestClient(server.app)
+
+        with patch.dict(os.environ, {"BOT_INTERNAL_SECRET": "top-secret", "ADMIN_NOTIFICATIONS_CHANNEL_ID": "987654321"}):
+            unauth = client.post(
+                "/tickets/notify-admin",
+                json={"ticket_id": "tkt_abc123", "title": "Need GPU", "category": "resource"},
+            )
+            self.assertEqual(unauth.status_code, 401)
+
+            channel = MagicMock()
+            sent_msg = MagicMock()
+            sent_msg.id = 444555
+            channel.send = AsyncMock(return_value=sent_msg)
+
+            with patch.object(server.bot, "get_channel", return_value=channel):
+                res = client.post(
+                    "/tickets/notify-admin",
+                    headers={"X-Internal-Secret": "top-secret"},
+                    json={
+                        "ticket_id": "tkt_abc123",
+                        "title": "Need GPU access",
+                        "category": "resource",
+                        "description": "Training vision model",
+                        "creator_name": "Alice",
+                        "creator_email": "alice@sst.scaler.com",
+                        "ticket_url": "https://www.reinforce-sst.com/dashboard/tickets/tkt_abc123",
+                    },
+                )
+
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(res.json()["discord_message_id"], "444555")
+            channel.send.assert_awaited_once()
+            embed = channel.send.call_args.kwargs["embed"]
+            self.assertIn("Need GPU access", embed.title)
+            self.assertEqual(embed.url, "https://www.reinforce-sst.com/dashboard/tickets/tkt_abc123")
+
+    def test_notify_admin_skips_when_channel_env_unset(self):
+        client = TestClient(server.app)
+        with patch.dict(os.environ, {"BOT_INTERNAL_SECRET": "top-secret", "ADMIN_NOTIFICATIONS_CHANNEL_ID": ""}):
+            res = client.post(
+                "/tickets/notify-admin",
+                headers={"X-Internal-Secret": "top-secret"},
+                json={"ticket_id": "tkt_abc123", "title": "Need GPU", "category": "resource"},
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["skipped"])
+
+
 if __name__ == "__main__":
     unittest.main()
