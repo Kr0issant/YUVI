@@ -37,7 +37,8 @@ class YuviBot(commands.Bot):
         initial_extensions = [
             "cogs.tickets",
             "cogs.auth",
-            "cogs.ideas"
+            "cogs.ideas",
+            "cogs.deploy",
         ]
         for ext in initial_extensions:
             try:

@@ -78,6 +78,18 @@ class RelayTicketMessageRequest(BaseModel):
     attachments: list[str] = Field(default_factory=list, max_length=10)
 
 
+class NotifyAdminTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ticket_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=300)
+    category: str = Field(min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    creator_name: Optional[str] = Field(default=None, max_length=200)
+    creator_email: Optional[str] = Field(default=None, max_length=200)
+    ticket_url: Optional[str] = Field(default=None, max_length=500)
+
+
 def require_internal_secret(provided: Optional[str]) -> None:
     expected = os.getenv("BOT_INTERNAL_SECRET")
     if not expected or not provided or not secrets.compare_digest(provided, expected):
@@ -633,4 +645,70 @@ async def relay_ticket_message(
         "success": True,
         "discord_message_id": str(messages[-1].id),
         "discord_message_ids": [str(message.id) for message in messages],
+    }
+
+
+@app.post("/tickets/notify-admin")
+@app.post("/internal/tickets/notify-admin")
+async def notify_admin_ticket(
+    payload: NotifyAdminTicketRequest,
+    x_internal_secret: Optional[str] = Header(None, alias="X-Internal-Secret"),
+):
+    """Post a new-ticket alert to the configured Discord admin notifications channel."""
+    require_internal_secret(x_internal_secret)
+
+    channel_id = (os.getenv("ADMIN_NOTIFICATIONS_CHANNEL_ID") or "").strip()
+    if not channel_id:
+        return {
+            "success": True,
+            "skipped": True,
+            "reason": "ADMIN_NOTIFICATIONS_CHANNEL_ID not configured",
+        }
+    if not channel_id.isdigit():
+        raise HTTPException(
+            status_code=503,
+            detail="ADMIN_NOTIFICATIONS_CHANNEL_ID is not a valid channel ID",
+        )
+
+    channel = bot.get_channel(int(channel_id))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(channel_id))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="ADMIN_NOTIFICATIONS_CHANNEL_ID is not a usable text channel",
+            ) from exc
+    if not hasattr(channel, "send"):
+        raise HTTPException(
+            status_code=503,
+            detail="ADMIN_NOTIFICATIONS_CHANNEL_ID is not a usable text channel",
+        )
+
+    raw_desc = (payload.description or "").strip()
+    short_desc = raw_desc[:300] + ("…" if len(raw_desc) > 300 else "") if raw_desc else "No description provided."
+    ticket_url = (payload.ticket_url or "").strip()
+    if not (ticket_url.startswith("https://") or ticket_url.startswith("http://")):
+        ticket_url = ""
+
+    embed = discord.Embed(
+        title=f"🎫 New Ticket: {payload.title[:200]}",
+        description=short_desc,
+        url=ticket_url or None,
+        color=0xE5B731,
+    )
+    embed.add_field(name="Category", value=f"`{payload.category}`", inline=True)
+    embed.add_field(name="Ticket ID", value=f"`{payload.ticket_id}`", inline=True)
+
+    submitter_parts = [p for p in (payload.creator_name, payload.creator_email) if p]
+    if submitter_parts:
+        embed.add_field(name="Submitted By", value=" · ".join(submitter_parts)[:256], inline=False)
+    if ticket_url:
+        embed.add_field(name="Dashboard", value=f"[Open Ticket]({ticket_url})", inline=False)
+
+    sent = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    return {
+        "success": True,
+        "skipped": False,
+        "discord_message_id": str(sent.id),
     }
