@@ -1,3 +1,4 @@
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -5,8 +6,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from cogs.tickets import TicketsCog
-from models.ticket import DiscordMeta, Ticket, TicketCategory, TicketStatus
+from models.ticket import Ticket, TicketCategory, TicketStatus
 from utils.ticket_manager import TicketManager
+
+
+async def _async_iter(items):
+    for item in items:
+        yield item
 
 
 class CleanupThreadsTests(unittest.IsolatedAsyncioTestCase):
@@ -14,67 +20,78 @@ class CleanupThreadsTests(unittest.IsolatedAsyncioTestCase):
         interaction = MagicMock()
         interaction.user = SimpleNamespace(id=12345, __str__=lambda self: "Admin#0001")
         interaction.guild = MagicMock()
-        interaction.guild.get_thread = MagicMock(return_value=None)
         interaction.response = MagicMock()
         interaction.response.defer = AsyncMock()
         interaction.followup = MagicMock()
         interaction.followup.send = AsyncMock()
         return interaction
 
-    async def test_cleanup_threads_deletes_closed_and_handles_missing(self):
+    async def test_cleanup_threads_scans_channel_threads_and_deletes_closed(self):
         bot = MagicMock()
         bot.add_view = MagicMock()
         cog = TicketsCog(bot)
         interaction = self._make_interaction()
 
-        t1 = Ticket(
-            id="tkt_1",
-            category=TicketCategory.SUPPORT,
-            title="Closed one",
-            status=TicketStatus.CLOSED,
-            thread_id="1001",
-        )
-        t2 = Ticket(
-            id="tkt_2",
-            category=TicketCategory.SPG_REGISTRATION,
-            title="Resolved one",
-            status=TicketStatus.RESOLVED,
-            discord_meta=DiscordMeta(guild_id="1", channel_id="2", thread_id="1002"),
-        )
-        t3 = Ticket(
-            id="tkt_3",
-            category=TicketCategory.MISC,
-            title="No thread",
-            status=TicketStatus.CLOSED,
-        )
+        closed_thread = MagicMock(spec=discord.Thread)
+        closed_thread.id = 1001
+        closed_thread.delete = AsyncMock()
 
-        thread_1 = MagicMock(spec=discord.Thread)
-        thread_1.delete = AsyncMock()
-        interaction.guild.get_thread.side_effect = lambda tid: thread_1 if tid == 1001 else None
-        bot.get_channel.return_value = None
-        bot.fetch_channel = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Unknown Channel"))
+        open_thread = MagicMock(spec=discord.Thread)
+        open_thread.id = 1002
+        open_thread.delete = AsyncMock()
 
-        with patch.object(TicketManager, "list_closed_tickets", AsyncMock(return_value=[t1, t2, t3])):
+        unlinked_thread = MagicMock(spec=discord.Thread)
+        unlinked_thread.id = 1003
+        unlinked_thread.delete = AsyncMock()
+
+        tickets_channel = MagicMock(spec=discord.TextChannel)
+        tickets_channel.threads = [open_thread]
+        tickets_channel.archived_threads = MagicMock(
+            side_effect=lambda limit=None, private=True: _async_iter(
+                [closed_thread] if private else [unlinked_thread]
+            )
+        )
+        interaction.guild.get_channel.return_value = tickets_channel
+
+        async def _lookup(tid: str):
+            if tid == "1001":
+                return Ticket(id="tkt_1", category=TicketCategory.SUPPORT, title="Closed", status=TicketStatus.CLOSED)
+            if tid == "1002":
+                return Ticket(id="tkt_2", category=TicketCategory.SUPPORT, title="Open", status=TicketStatus.OPEN)
+            return None
+
+        with (
+            patch.dict(os.environ, {"TICKETS_CHANNEL_ID": "888888"}),
+            patch.object(TicketManager, "get_ticket_by_thread_id", side_effect=_lookup),
+        ):
             await cog.cleanup_threads.callback(cog, interaction)
 
-        thread_1.delete.assert_awaited_once()
+        closed_thread.delete.assert_awaited_once()
+        open_thread.delete.assert_not_awaited()
+        unlinked_thread.delete.assert_not_awaited()
         interaction.followup.send.assert_awaited_once()
         summary = interaction.followup.send.call_args.args[0]
-        self.assertIn("**1** deleted", summary)
-        self.assertIn("**1** already gone", summary)
+        self.assertIn("**1** closed deleted", summary)
+        self.assertIn("**1** active kept", summary)
+        self.assertIn("**1** unlinked", summary)
         self.assertIn("**0** failed", summary)
 
-    async def test_cleanup_threads_reports_when_none_found(self):
+    async def test_cleanup_threads_reports_when_no_threads_exist(self):
         bot = MagicMock()
         bot.add_view = MagicMock()
         cog = TicketsCog(bot)
         interaction = self._make_interaction()
 
-        with patch.object(TicketManager, "list_closed_tickets", AsyncMock(return_value=[])):
+        tickets_channel = MagicMock(spec=discord.TextChannel)
+        tickets_channel.threads = []
+        tickets_channel.archived_threads = MagicMock(side_effect=lambda limit=None, private=True: _async_iter([]))
+        interaction.guild.get_channel.return_value = tickets_channel
+
+        with patch.dict(os.environ, {"TICKETS_CHANNEL_ID": "888888"}):
             await cog.cleanup_threads.callback(cog, interaction)
 
         interaction.followup.send.assert_awaited_once()
-        self.assertIn("No closed or resolved tickets", interaction.followup.send.call_args.args[0])
+        self.assertIn("No threads found", interaction.followup.send.call_args.args[0])
 
 
 if __name__ == "__main__":

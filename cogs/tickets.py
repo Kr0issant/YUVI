@@ -291,67 +291,82 @@ class TicketsCog(commands.Cog, name="Tickets"):
 
     @cleanup_group.command(
         name="threads",
-        description="Delete Discord threads for all closed/resolved tickets (Admin only)",
+        description="Delete Discord threads in the tickets channel for closed/resolved tickets (Admin only)",
     )
     @app_commands.checks.has_permissions(administrator=True)
     async def cleanup_threads(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
 
-        closed_tickets = await TicketManager.list_closed_tickets(limit=200)
-        targets = []
-        seen_thread_ids = set()
-        for t in closed_tickets:
-            tid = t.thread_id or (t.discord_meta.thread_id if t.discord_meta else None)
-            tid_str = str(tid).strip() if tid else ""
-            if not tid_str.isdigit() or tid_str in seen_thread_ids:
-                continue
-            seen_thread_ids.add(tid_str)
-            targets.append((t.id, tid_str))
-
-        if not targets:
+        channel_id = (os.getenv("TICKETS_CHANNEL_ID") or "").strip()
+        if not channel_id.isdigit():
             await interaction.followup.send(
-                "🟢 No closed or resolved tickets with linked Discord threads were found.",
+                "❌ `TICKETS_CHANNEL_ID` is not configured.",
+                ephemeral=True,
+            )
+            return
+
+        tickets_channel = (
+            (interaction.guild.get_channel(int(channel_id)) if interaction.guild else None)
+            or self.bot.get_channel(int(channel_id))
+        )
+        if tickets_channel is None:
+            try:
+                tickets_channel = await self.bot.fetch_channel(int(channel_id))
+            except Exception:
+                tickets_channel = None
+
+        if tickets_channel is None or not hasattr(tickets_channel, "archived_threads"):
+            await interaction.followup.send(
+                "❌ Could not access the configured `TICKETS_CHANNEL_ID` text channel.",
+                ephemeral=True,
+            )
+            return
+
+        # Collect only threads that still exist in the tickets channel (active + archived).
+        threads_by_id: dict[int, discord.Thread] = {}
+        for thread in getattr(tickets_channel, "threads", []) or []:
+            threads_by_id[thread.id] = thread
+        for is_private in (True, False):
+            try:
+                async for thread in tickets_channel.archived_threads(limit=None, private=is_private):
+                    threads_by_id[thread.id] = thread
+            except Exception:
+                pass
+
+        if not threads_by_id:
+            await interaction.followup.send(
+                "🟢 No threads found in the tickets channel.",
                 ephemeral=True,
             )
             return
 
         deleted = 0
-        already_gone = 0
+        kept_open = 0
+        unlinked = 0
         failed = 0
 
-        for ticket_id, tid_str in targets:
-            tid_int = int(tid_str)
-            thread = (
-                (interaction.guild.get_thread(tid_int) if interaction.guild else None)
-                or self.bot.get_channel(tid_int)
-            )
-            if thread is None:
-                try:
-                    thread = await self.bot.fetch_channel(tid_int)
-                except discord.NotFound:
-                    already_gone += 1
-                    continue
-                except Exception:
-                    failed += 1
-                    continue
-
-            if not hasattr(thread, "delete"):
-                failed += 1
+        for thread in threads_by_id.values():
+            ticket = await TicketManager.get_ticket_by_thread_id(str(thread.id))
+            if not ticket:
+                unlinked += 1
+                continue
+            if ticket.status not in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+                kept_open += 1
                 continue
 
             try:
                 await thread.delete(
-                    reason=f"Closed ticket thread cleanup ({ticket_id}) by {interaction.user}"
+                    reason=f"Closed ticket thread cleanup ({ticket.id}) by {interaction.user}"
                 )
                 deleted += 1
             except discord.NotFound:
-                already_gone += 1
+                pass
             except Exception:
                 failed += 1
 
         await interaction.followup.send(
-            f"🧹 Closed ticket thread cleanup complete ({len(targets)} checked): "
-            f"**{deleted}** deleted, **{already_gone}** already gone, **{failed}** failed.",
+            f"🧹 Tickets channel cleanup complete ({len(threads_by_id)} threads scanned): "
+            f"**{deleted}** closed deleted, **{kept_open}** active kept, **{unlinked}** unlinked, **{failed}** failed.",
             ephemeral=True,
         )
 
