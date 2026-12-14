@@ -76,6 +76,7 @@ class DeployCog(commands.Cog):
         ]
     )
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def deploy(
         self,
