@@ -34,6 +34,7 @@ class TicketsCog(commands.Cog, name="Tickets"):
 
     @app_commands.command(name="setup-tickets", description="Post the official Reinforce Club Ticket Panel")
     @app_commands.describe(channel="Channel to post the ticket panel into (defaults to current channel)")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_tickets(
         self,

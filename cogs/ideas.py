@@ -24,6 +24,7 @@ class IdeasCog(commands.Cog, name="IdeaJar"):
 
     @app_commands.command(name="setup-ideajar", description="Deploy the interactive Idea Jar panel")
     @app_commands.describe(channel="Channel to post the Idea Jar panel into (defaults to current channel)")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_ideajar(
         self,

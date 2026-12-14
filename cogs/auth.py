@@ -80,6 +80,7 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="setup-auth", description="Deploy the official Reinforce Club Member Verification panel")
     @app_commands.describe(channel="Channel to post the verification panel into (defaults to current channel)")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_auth(
         self,
@@ -118,7 +119,6 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="whois", description="Lookup linked Google account info for a member")
     @app_commands.describe(member="Discord member to inspect")
-    @app_commands.checks.has_permissions(administrator=True)
     async def whois_command(self, interaction: discord.Interaction, member: discord.Member):
         await interaction.response.defer(ephemeral=True)
 
@@ -169,7 +169,6 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="whois-email", description="Lookup Discord member linked to an SST email")
     @app_commands.describe(email="SST Email address (@sst.scaler.com)")
-    @app_commands.checks.has_permissions(administrator=True)
     async def whois_email_command(self, interaction: discord.Interaction, email: str):
         await interaction.response.defer(ephemeral=True)
 
@@ -203,6 +202,7 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="unlink", description="Unlink a member's Google account and strip their verified role")
     @app_commands.describe(member="Member to unlink")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def unlink_command(self, interaction: discord.Interaction, member: discord.Member):
         await interaction.response.defer(ephemeral=True)
