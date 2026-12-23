@@ -60,39 +60,40 @@ class UserManager:
         """Unlink Discord ID from user record in Firestore and clear verification status."""
         def _sync_unlink():
             try:
+                from datetime import datetime, timezone
                 db = cls._get_db()
                 clean_id = str(discord_id).strip()
                 unlinked = False
+                now_text = datetime.now(timezone.utc).isoformat()
+                clear_fields = {
+                    "discord_id": None,
+                    "discord_username": None,
+                    "is_verified": False,
+                    "discord_link_version": None,
+                    "verified_at": None,
+                    "social_links.discord": None,
+                    "updated_at": now_text,
+                }
 
                 query_str = db.collection(USERS_COLLECTION).where("discord_id", "==", clean_id)
                 for doc in query_str.stream():
-                    doc.reference.update({
-                        "discord_id": None,
-                        "is_verified": False,
-                        "discord_link_version": None,
-                        "verified_at": None,
-                        "social_links.discord": None,
-                        "updated_at": firestore.SERVER_TIMESTAMP
-                    })
+                    doc.reference.update(clear_fields)
                     unlinked = True
 
                 if clean_id.isdigit():
                     query_int = db.collection(USERS_COLLECTION).where("discord_id", "==", int(clean_id))
                     for doc in query_int.stream():
-                        doc.reference.update({
-                            "discord_id": None,
-                            "is_verified": False,
-                            "discord_link_version": None,
-                            "verified_at": None,
-                            "social_links.discord": None,
-                            "updated_at": firestore.SERVER_TIMESTAMP
-                        })
+                        doc.reference.update(clear_fields)
                         unlinked = True
 
                 direct_doc = db.collection(USERS_COLLECTION).document(clean_id)
                 if direct_doc.get().exists:
                     direct_doc.delete()
                     unlinked = True
+
+                link_doc = db.collection("discord_links").document(clean_id)
+                if link_doc.get().exists:
+                    link_doc.delete()
 
                 return unlinked
             except Exception as e:
@@ -147,8 +148,11 @@ class UserManager:
         user: Any,
         guild: Optional[Any] = None
     ) -> bool:
-        """Check whether a user is an administrator via Discord permissions/roles or in Firestore."""
-        # 1. Check roles/permissions if member or can be resolved as member
+        """Check whether a user is an administrator via Discord permissions or configured ADMIN_ROLE_ID.
+
+        Does NOT trust Firestore profile `is_admin` / `role` display fields or arbitrary role names
+        (matching DATA_CONTRACT.md's authorization boundary).
+        """
         member = user if hasattr(user, "roles") else (guild.get_member(user.id) if guild and hasattr(guild, "get_member") else None)
 
         if member:
@@ -157,24 +161,10 @@ class UserManager:
             if permissions and getattr(permissions, "administrator", False):
                 return True
 
-            role_ids = {str(getattr(r, "id", "")) for r in getattr(member, "roles", [])}
-            admin_role_id = os.getenv("ADMIN_ROLE_ID")
-            support_role_id = os.getenv("SUPPORT_ROLE_ID")
-
-            for rid in (admin_role_id, support_role_id):
-                if rid and str(rid).strip() in role_ids:
+            admin_role_id = (os.getenv("ADMIN_ROLE_ID") or "").strip()
+            if admin_role_id:
+                role_ids = {str(getattr(r, "id", "")) for r in getattr(member, "roles", [])}
+                if admin_role_id in role_ids:
                     return True
-
-            for r in getattr(member, "roles", []):
-                if getattr(r, "name", "").lower() in ("admin", "administrator", "lead"):
-                    return True
-
-        # 2. Check Firestore canonical user record
-        try:
-            user_data = await cls.get_user(str(getattr(user, "id", user)))
-            if user_data and (user_data.get("is_admin") is True or str(user_data.get("role", "")).lower() in ("admin", "superadmin", "lead")):
-                return True
-        except Exception as e:
-            print(f"[UserManager] Error checking admin status in Firestore for {getattr(user, 'id', user)}: {e}")
 
         return False

@@ -131,6 +131,7 @@ class DiscordQueueManager:
             except asyncio.CancelledError:
                 break
 
+            requeued = False
             try:
                 result = await self._execute(task)
                 if task.future and not task.future.done():
@@ -139,13 +140,13 @@ class DiscordQueueManager:
                 retry_after = getattr(e, "retry_after", 1.0)
                 logger.warning(f"[DiscordQueue] Rate limited on {task.task_type}. Retrying after {retry_after}s")
                 await asyncio.sleep(retry_after)
-                await self._retry_or_fail(queue, task, e)
+                requeued = await self._retry_or_fail(queue, task, e)
             except discord.HTTPException as e:
                 if e.status == 429:
                     retry_after = getattr(e, "retry_after", 1.0)
                     logger.warning(f"[DiscordQueue] HTTP 429 on {task.task_type}. Retrying after {retry_after}s")
                     await asyncio.sleep(retry_after)
-                    await self._retry_or_fail(queue, task, e)
+                    requeued = await self._retry_or_fail(queue, task, e)
                 elif e.status == 403 and task.task_type == "direct_message":
                     # Cannot send messages to this user (DMs disabled / bot blocked)
                     logger.info(f"[DiscordQueue] DM skipped (user has DMs closed/blocked): {task.payload.get('user_id') or task.payload.get('member')}")
@@ -160,20 +161,22 @@ class DiscordQueueManager:
                 if task.future and not task.future.done():
                     task.future.set_exception(e)
             finally:
-                if task.dedup_key:
+                if task.dedup_key and not requeued:
                     self._in_flight.discard(task.dedup_key)
                 queue.task_done()
                 await asyncio.sleep(interval)
 
-    async def _retry_or_fail(self, queue: asyncio.Queue[DiscordTask], task: DiscordTask, exc: Exception):
+    async def _retry_or_fail(self, queue: asyncio.Queue[DiscordTask], task: DiscordTask, exc: Exception) -> bool:
         if task.retries < task.max_retries:
             task.retries += 1
             logger.info(f"[DiscordQueue] Retrying {task.task_type} (attempt {task.retries}/{task.max_retries})")
             await queue.put(task)
+            return True
         else:
             logger.error(f"[DiscordQueue] Max retries reached for {task.task_type}. Dropping task.")
             if task.future and not task.future.done():
                 task.future.set_exception(exc)
+            return False
 
     async def _execute(self, task: DiscordTask) -> Any:
         p = task.payload

@@ -214,6 +214,65 @@ class TicketModalsTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields_rep["Incident Summary"], "Unfair team behavior")
         self.assertEqual(fields_rep["Report Details"], "Specific details of misconduct.")
 
+    @patch("views.ticket_modals.UserManager.is_user_verified", new_callable=AsyncMock)
+    async def test_create_ticket_thread_skips_double_defer_when_already_deferred(self, mock_verified):
+        import discord
+        from views.ticket_modals import create_ticket_thread_and_doc
+
+        mock_verified.return_value = False  # Stop right after defer check
+        interaction = self._create_mock_interaction()
+        interaction.guild = MagicMock(spec=discord.Guild)
+        interaction.response.is_done = MagicMock(return_value=True)
+
+        await create_ticket_thread_and_doc(
+            interaction=interaction,
+            category=TicketCategory.SPG_REGISTRATION,
+            title="SPG: Test",
+            description="Desc",
+            fields={},
+        )
+
+        interaction.response.defer.assert_not_awaited()
+        interaction.followup.send.assert_awaited_once()
+
+    @patch("views.ticket_modals.UserManager.is_user_verified", new_callable=AsyncMock)
+    async def test_report_ticket_never_falls_back_to_public_thread(self, mock_verified):
+        import discord
+        from views.ticket_modals import create_ticket_thread_and_doc
+
+        mock_verified.return_value = True
+        interaction = self._create_mock_interaction()
+        interaction.response.is_done = MagicMock(return_value=False)
+
+        fake_channel = MagicMock(spec=discord.TextChannel)
+        fake_channel.id = 999
+        fake_response = MagicMock()
+        fake_response.status = 403
+        fake_response.reason = "Forbidden"
+        fake_channel.create_thread = AsyncMock(
+            side_effect=discord.Forbidden(fake_response, "Missing Permissions")
+        )
+
+        fake_guild = MagicMock(spec=discord.Guild)
+        fake_guild.id = 888
+        fake_guild.get_channel = MagicMock(return_value=fake_channel)
+        interaction.guild = fake_guild
+        interaction.channel = fake_channel
+
+        await create_ticket_thread_and_doc(
+            interaction=interaction,
+            category=TicketCategory.REPORT,
+            title="Confidential Report",
+            description="Sensitive details",
+            fields={},
+        )
+
+        # Must only attempt private_thread once and never fall back to public thread
+        self.assertEqual(fake_channel.create_thread.await_count, 1)
+        interaction.followup.send.assert_awaited_once()
+        msg = interaction.followup.send.call_args[0][0]
+        self.assertIn("Unable to create a private thread", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,7 @@ class TicketsCog(commands.Cog, name="Tickets"):
 
     @app_commands.command(name="setup-tickets", description="Post the official Reinforce Club Ticket Panel")
     @app_commands.describe(channel="Channel to post the ticket panel into (defaults to current channel)")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_tickets(
         self,
@@ -80,6 +81,18 @@ class TicketsCog(commands.Cog, name="Tickets"):
 
         if ticket.status == TicketStatus.CLOSED:
             await interaction.response.send_message("❌ This ticket is already marked as closed.", ephemeral=True)
+            return
+        if ticket.status == TicketStatus.RESOLVED:
+            await interaction.response.send_message("❌ This ticket is already resolved.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        is_creator = bool(ticket.created_by and str(ticket.created_by.discord_id) == str(interaction.user.id))
+        if not (is_admin or is_creator):
+            await interaction.response.send_message("❌ Only admins or the ticket creator can close this ticket.", ephemeral=True)
+            return
+        if getattr(ticket.category, "value", str(ticket.category)) == "spg_registration" and getattr(ticket, "spg_id", None):
+            await interaction.response.send_message("❌ An approved SPG registration ticket cannot be closed.", ephemeral=True)
             return
 
         if not reason:
@@ -128,6 +141,9 @@ class TicketsCog(commands.Cog, name="Tickets"):
         if not ticket:
             await interaction.response.send_message("❌ Ticket record not found in database.", ephemeral=True)
             return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot claim a closed or resolved ticket.", ephemeral=True)
+            return
 
         admin_user = TicketUser(
             discord_id=str(interaction.user.id),
@@ -167,6 +183,24 @@ class TicketsCog(commands.Cog, name="Tickets"):
             await interaction.response.send_message("❌ This command only works inside a ticket thread.", ephemeral=True)
             return
 
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket:
+            await interaction.response.send_message("❌ This thread is not linked to an active ticket.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot modify participants on a closed or resolved ticket.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        is_creator = bool(ticket.created_by and str(ticket.created_by.discord_id) == str(interaction.user.id))
+        if getattr(ticket.category, "value", str(ticket.category)) == "report":
+            if not is_admin:
+                await interaction.response.send_message("❌ Only administrators can add members to confidential report tickets.", ephemeral=True)
+                return
+        elif not (is_admin or is_creator):
+            await interaction.response.send_message("❌ Only admins or the ticket creator can add members.", ephemeral=True)
+            return
+
         try:
             await interaction.channel.add_user(member)
             await interaction.response.send_message(f"✅ Added {member.mention} to this ticket thread.")
@@ -178,6 +212,19 @@ class TicketsCog(commands.Cog, name="Tickets"):
     async def ticket_remove(self, interaction: discord.Interaction, member: discord.Member):
         if not isinstance(interaction.channel, discord.Thread):
             await interaction.response.send_message("❌ This command only works inside a ticket thread.", ephemeral=True)
+            return
+
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket:
+            await interaction.response.send_message("❌ This thread is not linked to an active ticket.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot modify participants on a closed or resolved ticket.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        if not is_admin:
+            await interaction.response.send_message("❌ Only administrators can remove members from a ticket thread.", ephemeral=True)
             return
 
         try:
@@ -218,6 +265,9 @@ class TicketsCog(commands.Cog, name="Tickets"):
         ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
         if not ticket:
             await interaction.response.send_message("❌ Ticket record not found in database.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot claim a closed or resolved ticket.", ephemeral=True)
             return
 
         embed = discord.Embed(
@@ -359,6 +409,17 @@ class TicketsCog(commands.Cog, name="Tickets"):
                     reason=f"Closed ticket thread cleanup ({ticket.id}) by {interaction.user}"
                 )
                 deleted += 1
+                try:
+                    await TicketManager.update_ticket(
+                        ticket.id,
+                        {
+                            "thread_id": None,
+                            "discord_meta": None,
+                            "discord_thread_state": "deleted",
+                        },
+                    )
+                except Exception:
+                    pass
             except discord.NotFound:
                 pass
             except Exception:
@@ -381,9 +442,14 @@ class TicketsCog(commands.Cog, name="Tickets"):
         if not isinstance(message.channel, discord.Thread):
             return
 
+        tickets_channel_id = (os.getenv("TICKETS_CHANNEL_ID") or "").strip()
+        parent_id = getattr(message.channel, "parent_id", None)
+        if tickets_channel_id.isdigit() and isinstance(parent_id, int) and str(parent_id) != tickets_channel_id:
+            return
+
         # Fetch ticket associated with this thread ID
         ticket = await TicketManager.get_ticket_by_thread_id(str(message.channel.id))
-        if not ticket or ticket.status == TicketStatus.CLOSED:
+        if not ticket or ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
             return
 
         # Determine sender role

@@ -80,6 +80,7 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="setup-auth", description="Deploy the official Reinforce Club Member Verification panel")
     @app_commands.describe(channel="Channel to post the verification panel into (defaults to current channel)")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_auth(
         self,
@@ -118,9 +119,16 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="whois", description="Lookup linked Google account info for a member")
     @app_commands.describe(member="Discord member to inspect")
-    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.guild_only()
     async def whois_command(self, interaction: discord.Interaction, member: discord.Member):
         await interaction.response.defer(ephemeral=True)
+
+        if member.id != interaction.user.id and not await UserManager.is_user_admin(interaction.user, interaction.guild):
+            await interaction.followup.send(
+                "❌ Only administrators can inspect another member's account record.",
+                ephemeral=True,
+            )
+            return
 
         user_data = await UserManager.get_user(str(member.id))
         if not user_data:
@@ -169,9 +177,17 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="whois-email", description="Lookup Discord member linked to an SST email")
     @app_commands.describe(email="SST Email address (@sst.scaler.com)")
-    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     async def whois_email_command(self, interaction: discord.Interaction, email: str):
         await interaction.response.defer(ephemeral=True)
+
+        if not await UserManager.is_user_admin(interaction.user, interaction.guild):
+            await interaction.followup.send(
+                "❌ Only administrators can look up members by email.",
+                ephemeral=True,
+            )
+            return
 
         user_data = await UserManager.get_user_by_email(email)
         if not user_data:
@@ -203,6 +219,7 @@ class AuthCog(commands.Cog, name="Authentication"):
 
     @app_commands.command(name="unlink", description="Unlink a member's Google account and strip their verified role")
     @app_commands.describe(member="Member to unlink")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def unlink_command(self, interaction: discord.Interaction, member: discord.Member):
         await interaction.response.defer(ephemeral=True)
@@ -234,6 +251,16 @@ class AuthCog(commands.Cog, name="Authentication"):
                 role_error = f"Bot lacks permission to remove {verified_role.mention} (make sure the Bot's role is positioned higher in Server Settings -> Roles)."
             except Exception as e:
                 role_error = f"Error removing role: {e}"
+
+        # Also remove optional Kickoff role if present
+        kickoff_id_str = (os.getenv("KICKOFF_ROLE_ID") or "").strip()
+        if interaction.guild and kickoff_id_str.isdigit():
+            kickoff_role = interaction.guild.get_role(int(kickoff_id_str))
+            if kickoff_role and kickoff_role in member.roles:
+                try:
+                    await member.remove_roles(kickoff_role, reason=f"Unlinked by {interaction.user}")
+                except Exception:
+                    pass
 
         embed = discord.Embed(
             title="🔗 Member Unlinked",

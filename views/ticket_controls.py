@@ -91,6 +91,24 @@ class AddMemberModal(ui.Modal, title="➕ Add Member to Ticket"):
             await interaction.response.send_message("❌ This command only works inside a ticket thread.", ephemeral=True)
             return
 
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket:
+            await interaction.response.send_message("❌ This thread is not linked to an active ticket.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot add members to a closed or resolved ticket.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        is_creator = bool(ticket.created_by and str(ticket.created_by.discord_id) == str(interaction.user.id))
+        if ticket.category.value == "report":
+            if not is_admin:
+                await interaction.response.send_message("❌ Only administrators can add members to confidential report tickets.", ephemeral=True)
+                return
+        elif not (is_admin or is_creator):
+            await interaction.response.send_message("❌ Only admins or the ticket creator can add members.", ephemeral=True)
+            return
+
         raw = self.member_input.value.strip().replace("<@", "").replace(">", "").replace("!", "")
         if not raw.isdigit():
             await interaction.response.send_message("❌ Invalid user ID or mention provided.", ephemeral=True)
@@ -185,6 +203,18 @@ class TicketControlView(ui.View):
     async def add_member_button(self, interaction: discord.Interaction, button: ui.Button):
         if not isinstance(interaction.channel, discord.Thread):
             await interaction.response.send_message("❌ Action can only be performed in a ticket thread.", ephemeral=True)
+            return
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket or ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot add members to this ticket.", ephemeral=True)
+            return
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        is_creator = bool(ticket.created_by and str(ticket.created_by.discord_id) == str(interaction.user.id))
+        if ticket.category.value == "report" and not is_admin:
+            await interaction.response.send_message("❌ Only administrators can add members to confidential report tickets.", ephemeral=True)
+            return
+        if not (is_admin or is_creator):
+            await interaction.response.send_message("❌ Only admins or the ticket creator can add members.", ephemeral=True)
             return
         await interaction.response.send_modal(AddMemberModal())
 

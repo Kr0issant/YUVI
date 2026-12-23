@@ -25,11 +25,15 @@ async def create_ticket_thread_and_doc(
     """Helper to create a private Discord thread and save the ticket to Firestore."""
     guild = interaction.guild
     if not guild:
-        await interaction.response.send_message("❌ This action must be performed in a Discord server.", ephemeral=True)
+        if interaction.response.is_done():
+            await interaction.followup.send("❌ This action must be performed in a Discord server.", ephemeral=True)
+        else:
+            await interaction.response.send_message("❌ This action must be performed in a Discord server.", ephemeral=True)
         return
 
-    # Defer interaction response early to prevent timeout
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    # Defer interaction response early to prevent timeout (guard against callers like SPGModal that already deferred)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
     # Prevent unverified users from creating tickets
     if not await UserManager.is_user_verified(interaction.user, guild):
@@ -65,7 +69,14 @@ async def create_ticket_thread_and_doc(
             reason=f"Support Ticket for {interaction.user} ({category.value})"
         )
     except discord.Forbidden:
-        # Fallback to public thread if private thread permission isn't available
+        if category == TicketCategory.REPORT:
+            await interaction.followup.send(
+                "❌ Unable to create a private thread for your confidential report. "
+                "Please submit it via the Reinforce Dashboard or contact a core admin directly.",
+                ephemeral=True,
+            )
+            return
+        # Fallback to public thread for non-confidential categories if private thread permission isn't available
         try:
             thread = await target_channel.create_thread(
                 name=thread_name,
@@ -112,10 +123,12 @@ async def create_ticket_thread_and_doc(
         guild_id=str(guild.id)
     )
 
+    ticket_saved = False
     try:
         # Save to Firestore
         ticket_id = await TicketManager.create_ticket(ticket)
         ticket.id = ticket_id
+        ticket_saved = True
 
         # Add initial creation message to the Firestore messages subcollection
         initial_msg = TicketMessage(
@@ -165,10 +178,11 @@ async def create_ticket_thread_and_doc(
         allowed_mentions=discord.AllowedMentions(users=True, roles=False)
     )
 
-    # Update control message ID in Firestore
-    await TicketManager.update_ticket(ticket_id, {
-        "discord_meta.control_message_id": str(control_msg.id)
-    })
+    # Update control message ID in Firestore (nested dict so merge=True doesn't create literal dotted field)
+    if ticket_saved:
+        await TicketManager.update_ticket(ticket_id, {
+            "discord_meta": {"control_message_id": str(control_msg.id)}
+        })
 
     await interaction.followup.send(f"✅ Your ticket has been created: {thread.mention}", ephemeral=True)
 
@@ -290,7 +304,10 @@ class SPGModal(ui.Modal, title="🚀 SPG Registration / Modification"):
             await interaction.followup.send("❌ Please enter duration and frequency as positive numbers in days (e.g. 60, 14).", ephemeral=True)
             return
 
-        track_clean = self.track.value.strip()
+        raw_track = self.track.value.strip().lower()
+        if raw_track.endswith(" track"):
+            raw_track = raw_track[:-6].strip()
+        track_clean = raw_track if raw_track in ("research", "product", "kaggle", "general") else "general"
         fields = {
             "project_name": self.project_name.value.strip(),
             "track": track_clean,

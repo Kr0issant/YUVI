@@ -57,8 +57,9 @@ class IdeaViewsTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("15", [f.value for f in embed.fields if f.name == "Engagement"][0])
         self.assertIn("Logician", embed.footer.text)
 
+    @patch("utils.user_manager.UserManager.is_user_verified", new_callable=AsyncMock, return_value=True)
     @patch("views.idea_views.IdeaManager.create_idea", new_callable=AsyncMock)
-    async def test_submit_idea_modal_creates_idea(self, mock_create):
+    async def test_submit_idea_modal_creates_idea(self, mock_create, _mock_verified):
         mock_create.return_value = "idea-new-123"
 
         interaction = AsyncMock()
