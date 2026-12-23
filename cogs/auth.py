@@ -252,6 +252,16 @@ class AuthCog(commands.Cog, name="Authentication"):
             except Exception as e:
                 role_error = f"Error removing role: {e}"
 
+        # Also remove optional Kickoff role if present
+        kickoff_id_str = (os.getenv("KICKOFF_ROLE_ID") or "").strip()
+        if interaction.guild and kickoff_id_str.isdigit():
+            kickoff_role = interaction.guild.get_role(int(kickoff_id_str))
+            if kickoff_role and kickoff_role in member.roles:
+                try:
+                    await member.remove_roles(kickoff_role, reason=f"Unlinked by {interaction.user}")
+                except Exception:
+                    pass
+
         embed = discord.Embed(
             title="🔗 Member Unlinked",
             color=0x57F287 if success or role_removed else 0xED4245

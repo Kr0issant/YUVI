@@ -90,6 +90,21 @@ class NotifyAdminTicketRequest(BaseModel):
     ticket_url: Optional[str] = Field(default=None, max_length=500)
 
 
+class TicketStatusSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    ticket_id: str = Field(min_length=1, max_length=128)
+    thread_id: str = Field(min_length=1, max_length=64)
+    status: str = Field(min_length=1, max_length=32)
+    reason: Optional[str] = Field(default=None, max_length=1000)
+
+
+class UnlinkDiscordRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    discord_id: str = Field(min_length=5, max_length=25)
+
+
 def _secret_matches(provided: Optional[str], expected: Optional[str]) -> bool:
     if not provided or not expected:
         return False
@@ -724,3 +739,83 @@ async def notify_admin_ticket(
         "skipped": False,
         "discord_message_id": str(sent.id),
     }
+
+
+@app.post("/tickets/status-sync")
+@app.post("/internal/tickets/status-sync")
+async def sync_ticket_status(
+    payload: TicketStatusSyncRequest,
+    x_internal_secret: Optional[str] = Header(None, alias="X-Internal-Secret"),
+):
+    """Sync ticket close/resolve/reopen from Dashboard to the linked Discord thread."""
+    require_internal_secret(x_internal_secret)
+    if not payload.thread_id.isdigit():
+        raise HTTPException(status_code=400, detail="Invalid Discord thread ID")
+
+    guild = await ready_guild()
+    channel = guild.get_thread(int(payload.thread_id)) or bot.get_channel(int(payload.thread_id))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(payload.thread_id))
+        except discord.NotFound:
+            return {"success": True, "skipped": True, "reason": "Thread not found"}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Failed to fetch thread: {exc}") from exc
+
+    if not isinstance(channel, discord.Thread):
+        return {"success": True, "skipped": True, "reason": "Channel is not a thread"}
+
+    normalized_status = payload.status.strip().lower()
+    if normalized_status in ("closed", "resolved"):
+        try:
+            if channel.archived:
+                await channel.edit(archived=False)
+            reason_line = f"\n**Reason:** {payload.reason}" if payload.reason else ""
+            label = "Resolved" if normalized_status == "resolved" else "Closed"
+            await channel.send(f"🔒 **Ticket {label} via Dashboard.**{reason_line}")
+        except Exception:
+            pass
+        await channel.edit(archived=True, locked=True)
+        return {"success": True, "action": "archived_and_locked"}
+    elif normalized_status in ("open", "in_progress"):
+        await channel.edit(archived=False, locked=False)
+        try:
+            await channel.send("🔓 **Ticket reopened via Dashboard.**")
+        except Exception:
+            pass
+        return {"success": True, "action": "unarchived_and_unlocked"}
+
+    return {"success": True, "skipped": True, "reason": f"No thread action for status={normalized_status}"}
+
+
+@app.post("/internal/unlink-discord")
+async def internal_unlink_discord(
+    payload: UnlinkDiscordRequest,
+    x_internal_secret: Optional[str] = Header(None, alias="X-Internal-Secret"),
+):
+    """Strip Verified and Kickoff Discord roles when a member unlinks on the Dashboard."""
+    require_internal_secret(x_internal_secret)
+    if not payload.discord_id.isdigit():
+        raise HTTPException(status_code=400, detail="Invalid Discord ID")
+
+    guild = await ready_guild()
+    member = guild.get_member(int(payload.discord_id))
+    if member is None:
+        try:
+            member = await guild.fetch_member(int(payload.discord_id))
+        except discord.NotFound:
+            return {"success": True, "removed_roles": [], "note": "Member not in guild"}
+
+    removed_roles = []
+    for env_key in ("VERIFIED_ROLE_ID", "KICKOFF_ROLE_ID"):
+        role_id_str = (os.getenv(env_key) or "").strip()
+        if role_id_str.isdigit():
+            role = guild.get_role(int(role_id_str))
+            if role and role in member.roles:
+                try:
+                    await member.remove_roles(role, reason="Member unlinked Discord on Dashboard")
+                    removed_roles.append(role.name)
+                except Exception as exc:
+                    print(f"[Server] Failed to remove role {role.name} from {payload.discord_id}: {exc}")
+
+    return {"success": True, "discord_id": payload.discord_id, "removed_roles": removed_roles}

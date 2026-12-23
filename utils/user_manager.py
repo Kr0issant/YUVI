@@ -60,39 +60,40 @@ class UserManager:
         """Unlink Discord ID from user record in Firestore and clear verification status."""
         def _sync_unlink():
             try:
+                from datetime import datetime, timezone
                 db = cls._get_db()
                 clean_id = str(discord_id).strip()
                 unlinked = False
+                now_text = datetime.now(timezone.utc).isoformat()
+                clear_fields = {
+                    "discord_id": None,
+                    "discord_username": None,
+                    "is_verified": False,
+                    "discord_link_version": None,
+                    "verified_at": None,
+                    "social_links.discord": None,
+                    "updated_at": now_text,
+                }
 
                 query_str = db.collection(USERS_COLLECTION).where("discord_id", "==", clean_id)
                 for doc in query_str.stream():
-                    doc.reference.update({
-                        "discord_id": None,
-                        "is_verified": False,
-                        "discord_link_version": None,
-                        "verified_at": None,
-                        "social_links.discord": None,
-                        "updated_at": firestore.SERVER_TIMESTAMP
-                    })
+                    doc.reference.update(clear_fields)
                     unlinked = True
 
                 if clean_id.isdigit():
                     query_int = db.collection(USERS_COLLECTION).where("discord_id", "==", int(clean_id))
                     for doc in query_int.stream():
-                        doc.reference.update({
-                            "discord_id": None,
-                            "is_verified": False,
-                            "discord_link_version": None,
-                            "verified_at": None,
-                            "social_links.discord": None,
-                            "updated_at": firestore.SERVER_TIMESTAMP
-                        })
+                        doc.reference.update(clear_fields)
                         unlinked = True
 
                 direct_doc = db.collection(USERS_COLLECTION).document(clean_id)
                 if direct_doc.get().exists:
                     direct_doc.delete()
                     unlinked = True
+
+                link_doc = db.collection("discord_links").document(clean_id)
+                if link_doc.get().exists:
+                    link_doc.delete()
 
                 return unlinked
             except Exception as e:

@@ -123,10 +123,12 @@ async def create_ticket_thread_and_doc(
         guild_id=str(guild.id)
     )
 
+    ticket_saved = False
     try:
         # Save to Firestore
         ticket_id = await TicketManager.create_ticket(ticket)
         ticket.id = ticket_id
+        ticket_saved = True
 
         # Add initial creation message to the Firestore messages subcollection
         initial_msg = TicketMessage(
@@ -176,10 +178,11 @@ async def create_ticket_thread_and_doc(
         allowed_mentions=discord.AllowedMentions(users=True, roles=False)
     )
 
-    # Update control message ID in Firestore
-    await TicketManager.update_ticket(ticket_id, {
-        "discord_meta.control_message_id": str(control_msg.id)
-    })
+    # Update control message ID in Firestore (nested dict so merge=True doesn't create literal dotted field)
+    if ticket_saved:
+        await TicketManager.update_ticket(ticket_id, {
+            "discord_meta": {"control_message_id": str(control_msg.id)}
+        })
 
     await interaction.followup.send(f"✅ Your ticket has been created: {thread.mention}", ephemeral=True)
 
@@ -301,7 +304,10 @@ class SPGModal(ui.Modal, title="🚀 SPG Registration / Modification"):
             await interaction.followup.send("❌ Please enter duration and frequency as positive numbers in days (e.g. 60, 14).", ephemeral=True)
             return
 
-        track_clean = self.track.value.strip()
+        raw_track = self.track.value.strip().lower()
+        if raw_track.endswith(" track"):
+            raw_track = raw_track[:-6].strip()
+        track_clean = raw_track if raw_track in ("research", "product", "kaggle", "general") else "general"
         fields = {
             "project_name": self.project_name.value.strip(),
             "track": track_clean,
