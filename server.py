@@ -126,6 +126,10 @@ def require_internal_secret(provided: Optional[str]) -> None:
 
 
 async def ready_guild():
+    if bot_startup_error and not bot.is_ready():
+        raise HTTPException(
+            status_code=503, detail=f"Discord bot failed to start: {bot_startup_error}"
+        )
     if not bot.is_ready():
         try:
             await asyncio.wait_for(bot.wait_until_ready(), timeout=10.0)
@@ -220,10 +224,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["http://localhost:3000"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Internal-Secret"],
 )
 
 
