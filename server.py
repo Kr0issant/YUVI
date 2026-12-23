@@ -90,9 +90,21 @@ class NotifyAdminTicketRequest(BaseModel):
     ticket_url: Optional[str] = Field(default=None, max_length=500)
 
 
+def _secret_matches(provided: Optional[str], expected: Optional[str]) -> bool:
+    if not provided or not expected:
+        return False
+    expected_clean = expected.strip()
+    if not expected_clean:
+        return False
+    return secrets.compare_digest(
+        provided.encode("utf-8"),
+        expected_clean.encode("utf-8"),
+    )
+
+
 def require_internal_secret(provided: Optional[str]) -> None:
-    expected = os.getenv("BOT_INTERNAL_SECRET")
-    if not expected or not provided or not secrets.compare_digest(provided, expected):
+    expected = os.getenv("BOT_INTERNAL_SECRET", "").strip()
+    if not expected or not _secret_matches(provided, expected):
         raise HTTPException(
             status_code=401, detail="Invalid or missing internal secret"
         )
@@ -223,7 +235,7 @@ async def verify_success(
     expected_secret = os.getenv("BOT_INTERNAL_SECRET", "").strip()
     if not expected_secret:
         raise HTTPException(status_code=503, detail="Internal verification is not configured.")
-    if not secrets.compare_digest(x_internal_secret or "", expected_secret):
+    if not _secret_matches(x_internal_secret, expected_secret):
         raise HTTPException(status_code=401, detail="Invalid internal secret.")
     if not payload.discord_id.isdigit() or not 5 <= len(payload.discord_id) <= 25:
         raise HTTPException(status_code=400, detail="Invalid Discord ID.")
