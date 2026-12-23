@@ -57,18 +57,25 @@ class IdeasCog(commands.Cog, name="IdeaJar"):
     @idea_group.command(name="get", description="Fetch details of a specific idea by its ID")
     @app_commands.describe(idea_id="The unique ID of the idea")
     async def idea_get(self, interaction: discord.Interaction, idea_id: str):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True)
 
         idea = await IdeaManager.get_idea(idea_id)
         if not idea:
-            await interaction.followup.send(f"❌ Idea with ID `{idea_id}` not found.")
+            await interaction.followup.send(f"❌ Idea with ID `{idea_id}` not found.", ephemeral=True)
             return
+
+        if not idea.is_approved:
+            is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+            is_creator = bool(idea.created_by and str(idea.created_by.discord_id) == str(interaction.user.id))
+            if not (is_admin or is_creator):
+                await interaction.followup.send(f"❌ Idea with ID `{idea_id}` not found.", ephemeral=True)
+                return
 
         embed = build_idea_embed(idea)
         if not idea.is_approved:
             embed.add_field(name="Approval Status", value="⏳ Pending Admin Approval", inline=False)
 
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(embed=embed, ephemeral=not idea.is_approved)
 
     @idea_group.command(name="random", description="Draw a random approved project idea from the Idea Jar")
     @app_commands.describe(
@@ -107,6 +114,14 @@ class IdeasCog(commands.Cog, name="IdeaJar"):
         status: Optional[Literal["approved", "pending", "all"]] = "approved"
     ):
         await interaction.response.defer(ephemeral=True)
+
+        if status != "approved":
+            if not await UserManager.is_user_admin(interaction.user, interaction.guild):
+                await interaction.followup.send(
+                    "❌ Only administrators can list pending or unapproved ideas.",
+                    ephemeral=True,
+                )
+                return
 
         is_approved_filter = None
         if status == "approved":

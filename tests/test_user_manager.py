@@ -134,24 +134,24 @@ class UserManagerTestSuite(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"ADMIN_ROLE_ID": "12345"}):
             self.assertTrue(await UserManager.is_user_admin(user))
 
-    async def test_is_user_admin_by_role_name(self):
+    async def test_is_user_admin_rejects_unpinned_role_name(self):
         role_admin = SimpleNamespace(id=999, name="Admin")
         user = SimpleNamespace(
             id=222,
             roles=[role_admin],
             guild_permissions=SimpleNamespace(administrator=False),
         )
-        self.assertTrue(await UserManager.is_user_admin(user))
+        self.assertFalse(await UserManager.is_user_admin(user))
 
     @patch.object(UserManager, "get_user")
-    async def test_is_user_admin_by_firestore_doc(self, mock_get_user):
+    async def test_is_user_admin_does_not_trust_firestore_display_flag(self, mock_get_user):
         mock_get_user.return_value = {"is_admin": True}
         user = SimpleNamespace(
             id=333,
             roles=[],
             guild_permissions=SimpleNamespace(administrator=False),
         )
-        self.assertTrue(await UserManager.is_user_admin(user))
+        self.assertFalse(await UserManager.is_user_admin(user))
 
     @patch.object(UserManager, "get_user")
     async def test_is_user_admin_returns_false_for_regular_user(self, mock_get_user):

@@ -109,6 +109,14 @@ class SubmitIdeaModal(ui.Modal):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
 
+        from utils.user_manager import UserManager
+        if not await UserManager.is_user_verified(interaction.user, interaction.guild):
+            await interaction.followup.send(
+                "❌ **Verification Required**: Please verify your `@sst.scaler.com` account via `/auth` before submitting an idea.",
+                ephemeral=True,
+            )
+            return
+
         ticket_user = TicketUser(
             discord_id=str(interaction.user.id),
             username=interaction.user.name,
@@ -139,8 +147,8 @@ class SubmitIdeaModal(ui.Modal):
                 ephemeral=True
             )
 
-            # Notify admin channel
-            admin_channel_id = os.getenv("TRANSCRIPTS_CHANNEL_ID") or os.getenv("TICKETS_CHANNEL_ID")
+            # Notify admin channel (never fall back to public TICKETS_CHANNEL_ID)
+            admin_channel_id = os.getenv("ADMIN_NOTIFICATIONS_CHANNEL_ID") or os.getenv("TRANSCRIPTS_CHANNEL_ID")
             if admin_channel_id and interaction.guild:
                 channel = interaction.guild.get_channel(int(admin_channel_id))
                 if isinstance(channel, discord.TextChannel):
@@ -255,6 +263,13 @@ class IdeaPanelView(ui.View):
         custom_id="persistent_idea_submit"
     )
     async def submit_idea_button(self, interaction: discord.Interaction, button: ui.Button):
+        from utils.user_manager import UserManager
+        if not await UserManager.is_user_verified(interaction.user, interaction.guild):
+            await interaction.response.send_message(
+                "❌ **Verification Required**: Please verify your `@sst.scaler.com` account via `/auth` before submitting an idea.",
+                ephemeral=True,
+            )
+            return
         embed = discord.Embed(
             title="💡 Submit a Project Idea",
             description=(

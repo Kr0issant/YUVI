@@ -168,6 +168,24 @@ class TicketsCog(commands.Cog, name="Tickets"):
             await interaction.response.send_message("❌ This command only works inside a ticket thread.", ephemeral=True)
             return
 
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket:
+            await interaction.response.send_message("❌ This thread is not linked to an active ticket.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot modify participants on a closed or resolved ticket.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        is_creator = bool(ticket.created_by and str(ticket.created_by.discord_id) == str(interaction.user.id))
+        if ticket.category == TicketCategory.REPORT:
+            if not is_admin:
+                await interaction.response.send_message("❌ Only administrators can add members to confidential report tickets.", ephemeral=True)
+                return
+        elif not (is_admin or is_creator):
+            await interaction.response.send_message("❌ Only admins or the ticket creator can add members.", ephemeral=True)
+            return
+
         try:
             await interaction.channel.add_user(member)
             await interaction.response.send_message(f"✅ Added {member.mention} to this ticket thread.")
@@ -179,6 +197,19 @@ class TicketsCog(commands.Cog, name="Tickets"):
     async def ticket_remove(self, interaction: discord.Interaction, member: discord.Member):
         if not isinstance(interaction.channel, discord.Thread):
             await interaction.response.send_message("❌ This command only works inside a ticket thread.", ephemeral=True)
+            return
+
+        ticket = await TicketManager.get_ticket_by_thread_id(str(interaction.channel.id))
+        if not ticket:
+            await interaction.response.send_message("❌ This thread is not linked to an active ticket.", ephemeral=True)
+            return
+        if ticket.status in (TicketStatus.CLOSED, TicketStatus.RESOLVED):
+            await interaction.response.send_message("❌ Cannot modify participants on a closed or resolved ticket.", ephemeral=True)
+            return
+
+        is_admin = await UserManager.is_user_admin(interaction.user, interaction.guild)
+        if not is_admin:
+            await interaction.response.send_message("❌ Only administrators can remove members from a ticket thread.", ephemeral=True)
             return
 
         try:
