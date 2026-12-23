@@ -2,13 +2,9 @@
 
 Discord bot and FastAPI backend service for Reinforce Club SST. Handles Google account authentication (@sst.scaler.com), role assignment, and a Firestore-synchronized support ticket and project management system.
 
-## Rollout status (28 September 2026)
+## Deployment & Architecture
 
-- [YUVI bridge PR #10](https://github.com/Reinforce-SST/YUVI/pull/10) is open. It adds the dashboard ticket bridge and uses canonical Firebase UIDs for linked Discord members. Its code passed 29 local tests and CI, but this bridge is **not deployed yet**.
-- The integrated dashboard baseline is on `main` via [Dashboard PR #33](https://github.com/Reinforce-SST/Reinforce-Student-Dashboard/pull/33). [Dashboard follow-up PR #35](https://github.com/Reinforce-SST/Reinforce-Student-Dashboard/pull/35) remains open. The live Vercel site still serves the legacy Vite client.
-- The [hosted YUVI health endpoint](https://yuvi-182k.onrender.com/health) currently returns a 503 owner-suspended page. The [dashboard API health endpoint](https://api.reinforce-sst.com/health) returns 200; that alone does not verify the new bridge.
-
-Before member rollout, resume YUVI, deploy the pending changes with a matching `BOT_INTERNAL_SECRET`, switch Vercel to `web/`, and test a real Google sign-in, Discord role grant, ticket thread creation, and message relay. See the [dashboard verification checklist](https://github.com/Reinforce-SST/Reinforce-Student-Dashboard/blob/main/docs/verification.md).
+YUVI runs on the club VPS (`yuvi.service`, managed via `uv run main.py`) alongside `reinforce-api.service` (`Reinforce-Student-Dashboard/server`) and shares Firestore (`reinforce-sst-bfda8`) and `BOT_INTERNAL_SECRET`. For cross-service schemas and contracts, see [`docs/DATA_CONTRACT.md`](https://github.com/Reinforce-SST/Reinforce-Student-Dashboard/blob/main/docs/DATA_CONTRACT.md) and [`docs/ARCHITECTURE.md`](https://github.com/Reinforce-SST/Reinforce-Student-Dashboard/blob/main/docs/ARCHITECTURE.md).
 
 ---
 
@@ -17,24 +13,32 @@ Before member rollout, resume YUVI, deploy the pending changes with a matching `
 ```text
 YUVI/
 ├── cogs/
-│   ├── auth.py               # Authentication slash commands & verification views
-│   └── tickets.py            # Ticket panel, thread lifecycle & chat syncing
+│   ├── auth.py               # Authentication slash commands, /whois, /unlink
+│   ├── deploy.py             # Admin VPS deployment command (/deploy)
+│   ├── ideas.py              # Idea Jar slash commands (/idea ...)
+│   ├── leaderboard.py        # Merit leaderboard command (/leaderboard)
+│   └── tickets.py            # Ticket panel, thread lifecycle, /cleanup threads & chat sync
 ├── models/
 │   ├── __init__.py
+│   ├── idea.py               # Idea Jar schema & Firestore serialization
 │   └── ticket.py             # Ticket schemas, status enums & Firestore serialization
 ├── utils/
 │   ├── __init__.py
+│   ├── api_client.py         # Async HTTP client for Reinforce Dashboard API
+│   ├── auth_links.py         # One-time verification link tokens & canonical UID lookup
+│   ├── discord_queue.py      # Rate-limit-aware Discord action & DM queues
 │   ├── firestore_client.py   # Shared Firestore client initializer
+│   ├── idea_manager.py       # Idea Jar Firestore/API CRUD
 │   ├── ticket_manager.py     # Async database CRUD for tickets & messages
 │   ├── transcript_generator.py # Formats chat history into text transcripts
-│   └── user_manager.py       # User profile lookups and unlinking
+│   └── user_manager.py       # User profile lookups, admin checks, and unlinking
 ├── views/
 │   ├── __init__.py
+│   ├── idea_views.py         # Persistent Idea Jar panel & submission modals
 │   ├── ticket_panel.py       # Persistent category dropdown view
 │   ├── ticket_modals.py      # Category-specific intake modals
-│   └── ticket_controls.py   # Thread controls (claim, add member, close, transcript)
-├── serviceAccountKey.json    # Firebase Admin credentials
-├── server.py                 # FastAPI application, lifecycle manager & webhook routes
+│   └── ticket_controls.py    # Thread controls (claim, add member, close, transcript)
+├── server.py                 # FastAPI application, lifecycle manager & internal webhooks
 ├── yuvi_bot.py               # Custom commands.Bot subclass
 ├── main.py                   # Uvicorn entry point
 └── pyproject.toml            # Dependencies and project metadata
@@ -107,12 +111,13 @@ sequenceDiagram
 
 Tickets are stored in Firestore under `tickets/{ticket_id}` and conversations are recorded in `tickets/{ticket_id}/messages/{message_id}` in real time. This keeps Discord threads and the web dashboard in sync.
 
-The dashboard bridge accepts `POST /tickets/create-thread` to create a private
-Discord thread for an existing ticket and `POST /tickets/relay-message` to post a
-dashboard message to its linked thread. Both require `X-Internal-Secret` matching
-`BOT_INTERNAL_SECRET`. The older `/internal/tickets/*` aliases use the same checks.
-Thread creation reserves the ticket before calling Discord and can resume a
-partially completed setup without creating a duplicate thread.
+The dashboard bridge accepts the following internal endpoints (all require `X-Internal-Secret` matching `BOT_INTERNAL_SECRET`; `/internal/tickets/*` aliases are also supported):
+- `POST /internal/verify-success` — Grants Verified (and optional Kickoff) role and sends confirmation DM.
+- `POST /internal/unlink-discord` — Strips Verified and Kickoff roles when a member unlinks on the Dashboard.
+- `POST /tickets/create-thread` — Creates a private Discord thread for a dashboard-opened ticket (reserves the ticket before calling Discord to prevent duplicates).
+- `POST /tickets/relay-message` — Relays a dashboard message to its linked Discord thread.
+- `POST /tickets/status-sync` — Archives & locks the thread on `closed`/`resolved`, and unarchives & unlocks on `open`/`in_progress`.
+- `POST /tickets/notify-admin` — Posts new-ticket alerts to `ADMIN_NOTIFICATIONS_CHANNEL_ID`.
 
 ### Categories & Modals
 
@@ -145,6 +150,11 @@ partially completed setup without creating a duplicate thread.
 - `/ticket transcript`: Exports and sends the full text transcript of the active ticket.
 - `/ticket info`: Displays database metadata for the active ticket.
 - `/ticket list [status] [category]`: Lists tickets matching filter criteria from Firestore. (Admin)
+- `/cleanup threads`: Deletes Discord threads for closed/resolved tickets and clears their stale `thread_id`/`discord_meta` in Firestore. (Admin)
+
+### Leaderboard & Ops Commands
+- `/leaderboard [track]`: Displays top 20 club members and the caller's rank.
+- `/deploy [service] [branch]`: Triggers VPS deployment for `api`, `yuvi`, or `both`. (Admin + `DEPLOY_ALLOWED_USER_IDS`)
 
 ### Idea Jar Commands
 - `/setup-ideajar [channel]`: Deploys the persistent Idea Jar panel with "Get Random Idea" and "Submit an Idea" buttons. (Admin)
